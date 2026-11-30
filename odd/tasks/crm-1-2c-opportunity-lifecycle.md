@@ -135,7 +135,7 @@ El CRM registra la autorización de recuperación y conserva `event_id`, versió
 
 ## Tasks
 
-- **T1 — S1–S7 — parent coordination — commit: this plan.** Contract confirmed against the three CRM handoffs.
+- **T1 — S1–S7 — parent coordination — commit: `a98475b`.** Contract confirmed against the three CRM handoffs.
 - **T6 — S2, S6 — context backstop writer, independent verifier — commit: pending.** Implement and test the strict standalone wire parser for the three proposed events and the read-only command; do not wire or enable the route yet.
 - **T7 — S2, S4, S7 — route after T6 — commit: pending.** Implement the shared lifecycle state, per-opportunity ordering, and final versus blocked receipts with version-safe SQL.
 - **T2 — S2–S5 — route after T7 — commit: pending.** Implement and verify `opportunity.quote_sent`.
@@ -154,3 +154,4 @@ El CRM registra la autorización de recuperación y conserva `event_id`, versió
 - **L7 — Reopen check and recovery reply ready:** `.orca/drops/whatsapp-events-1.2c-bot-reopen-precheck.md` proposes a signed read-only command with no receipt or version, a locked recheck on apply, and recoverable versus permanent dispositions recorded apart from terminal receipts. The existing inbox replays stored failures and the current contact pointer cannot prove a historical link, so both concerns need explicit implementation. T1 waits for CRM agreement on that protocol and on holding any permanently invalid event for reconciliation. Drafted locally, not sent; no bot or runtime changes.
 - **L8 — User supplied:** `.orca/drops/whatsapp-events-1.2c-crm-reopen-precheck-reply.md`. Bot accepts the exact read-only body and all four eligibility codes. `not_reopenable` is for a known, correctly attributed opportunity whose state does not permit reopening; inability to prove the contact/opportunity relationship is `contact_mismatch`. T1 complete. T6 starts the sequential implementation on a new local branch based on `main`; T2–T5 keep their IDs.
 - **L9 — Bot acceptance ready:** `.orca/drops/whatsapp-events-1.2c-bot-reopen-acceptance.md` confirms the exact check body and eligibility codes for the CRM. Prepared locally, not sent. T6 is being implemented in isolation; no receiver wiring, deployment, or publication.
+- **L10 — T6 verified:** Worker RED (missing module, exit 1) → GREEN (29/29, exit 0). Independent verification passed S2 and S6 and repeated the focused suite (29/29, exit 0). Full `npm run test:unit` passed 119 files and 2,151 tests (job-82, exit 0). No runtime harness: the parser is not wired into n8n. Rollback boundary: the standalone parser and its unit test. Risk: item 2 (validating payloads for the future signed inbound route).
