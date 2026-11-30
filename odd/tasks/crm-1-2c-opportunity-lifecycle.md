@@ -1,0 +1,156 @@
+# CRM 1.2c: opportunity lifecycle
+Objective: resume coordination for the opportunity lifecycle contract and implement only after both sides agree on the outstanding behavior.
+Delivery: no Git publication, live rollout, or CRM production switch in this unit.
+
+## Specs
+
+- **S1:** “sigamos mejor entonces con 1.2c y despues subimos todo a git”
+
+### S2 — Confirmed event envelope and examples
+
+Hola, equipo. Gracias por las precisiones. Confirmamos los tres eventos de ciclo de vida con `protocol_revision: "1.3"` y `data.contact_id`, según los ejemplos compartidos. No habrá variante automática 1.2 ni `contact_id` en la raíz. Usaremos un solo `opportunity.closed`, también cuando la oportunidad se vinculó desde el CRM sin lead ni derivación del bot. No emitiremos `contact.opportunity_closed`.
+
+`crm_seller_id` representa a la persona asignada a la oportunidad al momento de la transición, no a quien ejecutó la acción ni a quien tiene el chat. Proponemos un UUID válido obligatorio en `reopened`; en `quote_sent` y `closed` la clave se incluye y puede ser `null` si la oportunidad no tiene asignación. Un `null` no implica un cambio de atención.
+
+```json
+{
+  "schema_version": 1,
+  "protocol_revision": "1.3",
+  "event_id": "crm-demo-quote-1",
+  "type": "opportunity.quote_sent",
+  "occurred_at": "2026-12-01T14:00:00Z",
+  "data": {
+    "contact_id": "wa-demo-contact-1",
+    "crm_opportunity_id": "10000000-0000-4000-8000-000000000001",
+    "crm_seller_id": "20000000-0000-4000-8000-000000000001",
+    "crm_quote_id": "30000000-0000-4000-8000-000000000001",
+    "opportunity_version": 1
+  }
+}
+```
+
+```json
+{
+  "schema_version": 1,
+  "protocol_revision": "1.3",
+  "event_id": "crm-demo-closed-2",
+  "type": "opportunity.closed",
+  "occurred_at": "2026-12-02T15:00:00Z",
+  "data": {
+    "contact_id": "wa-demo-contact-1",
+    "crm_opportunity_id": "10000000-0000-4000-8000-000000000001",
+    "crm_seller_id": "20000000-0000-4000-8000-000000000001",
+    "outcome": "lost",
+    "opportunity_version": 2
+  }
+}
+```
+
+```json
+{
+  "schema_version": 1,
+  "protocol_revision": "1.3",
+  "event_id": "crm-demo-reopened-3",
+  "type": "opportunity.reopened",
+  "occurred_at": "2026-12-03T16:00:00Z",
+  "data": {
+    "contact_id": "wa-demo-contact-1",
+    "crm_opportunity_id": "10000000-0000-4000-8000-000000000001",
+    "crm_seller_id": "20000000-0000-4000-8000-000000000002",
+    "opportunity_version": 3
+  }
+}
+```
+
+### S3 — Triggers and outcomes
+
+| Evento | Cuándo corresponde emitirlo |
+| --- | --- |
+| `opportunity.quote_sent` | Cuando una cotización cambia a `enviada` y queda como la **cotización vigente** de la oportunidad tras el cambio. `crm_quote_id` es el UUID persistente `cotizaciones.id`, no el folio ni el número de versión. Un UUID nuevo inicia o reinicia el seguimiento desde `occurred_at`. Repetir el mismo `crm_quote_id` con otro `event_id` no lo reinicia (`ignored_stale`). Consultar cotizaciones por WhatsApp no emite este evento. |
+| `opportunity.closed` | `outcome: "won"` al pasar a **Venta Aprobada** (`entregada` en el CRM); no al despachar. `outcome: "lost"` solo al confirmar **Marcar como perdida**. Rechazar un presupuesto no cierra la oportunidad. |
+| `opportunity.reopened` | Cuando se reabre una oportunidad marcada como perdida. Se conserva `crm_opportunity_id`; no se crea otra oportunidad. No aplica a una venta ganada. |
+
+En los tres eventos, `crm_opportunity_id` es el UUID `oportunidades.id`, no el código visible ni el ID del lead del bot.
+
+### S4 — Versions and idempotency
+
+Confirmamos **`503 opportunity_version_gap` con `expected_opportunity_version`**. Si falta una versión, el bot no aplica el evento ni guarda un resultado definitivo para ese `event_id`. El CRM recupera primero la versión faltante y luego reintenta el evento pendiente con el mismo `event_id` y los mismos bytes, renovando solo la firma y el timestamp del transporte.
+
+La secuencia empieza en `1` por oportunidad, aunque la oportunidad ya exista. Solo avanzan la secuencia estos tres eventos y no se reinicia al cerrar ni al reabrir. El CRM guarda la transición, la versión y el envío pendiente en la misma transacción.
+
+- Si la siguiente versión válida repite un `crm_quote_id`, `200 ignored_stale` consume esa versión **sin reiniciar el seguimiento**.
+- Una versión anterior que no fue aplicada se ignora. Reutilizar una versión ya consumida con otro `event_id` devuelve `409 opportunity_version_conflict`.
+- El mismo `event_id` con los mismos bytes conserva la idempotencia existente.
+
+### S5 — Ownership, follow-up, and conflicting links
+
+Confirmamos que **`reopened` no reenvía avisos anteriores ni genera uno nuevo por sí solo**. Restaura el seguimiento comercial en la misma oportunidad, con la vendedora asignada al momento de reabrir, sin tomar el chat. Una nueva cotización vigente marcada como enviada fija un nuevo inicio de seguimiento.
+
+`quote_sent` no toma, transfiere ni extiende el chat. Para que haya un aviso sigue haciendo falta una atención vigente atribuible a esa oportunidad y en modo de seguimiento, y un mensaje posterior del cliente sin respuesta durante 30 minutos. Si el chat pertenece a otra venta o vendedora, el evento no habilita el aviso. Una cotización nueva o un cierre invalida los avisos y ofertas anteriores que aún no se hayan enviado, sin intentar retirar mensajes ya aceptados por WhatsApp.
+
+`closed` conserva el vínculo histórico y desactiva su uso para atención, correcciones y solicitudes futuras. Solo libera la atención atribuible a esa oportunidad. La vendedora nula o no mapeada no impide cerrar si coinciden el contacto y la oportunidad; en `quote_sent`, tampoco cambia quién atiende.
+
+El CRM bloquea la reapertura **antes de guardarla** si hay otra oportunidad activa para ese contacto. Un vínculo meramente histórico no bloquea la reapertura. Si hubiera un conflicto pese al chequeo, el bot responde `409 identity_conflict`, sin reemplazar el vínculo ni la atención. Aceptamos también `422 invalid_seller` en `reopened` si la vendedora asignada no está activa y mapeada en el bot.
+
+### S6 — Read-only reopen check
+
+Proponemos este cuerpo exacto con IDs sintéticos. Es una consulta firmada de solo lectura, no un evento. Usa `X-CRM-Timestamp` y `X-CRM-Signature` sobre los bytes exactos del cuerpo, como el canal existente. No incluye `event_id`, `opportunity_version` ni `occurred_at`; no deja recibo, no consume una versión y no reserva la venta ni el chat.
+
+```json
+{
+  "schema_version": 1,
+  "protocol_revision": "1.3",
+  "type": "opportunity.reopen_check",
+  "data": {
+    "contact_id": "wa-demo-contact-1",
+    "crm_opportunity_id": "10000000-0000-4000-8000-000000000001",
+    "crm_seller_id": "20000000-0000-4000-8000-000000000002"
+  }
+}
+```
+
+| Respuesta de la consulta | Significado |
+| --- | --- |
+| `200 {"eligible":true}` | Se cumplen las condiciones verificadas por el bot. No es una reserva. |
+| `200 {"eligible":false,"error":"contact_mismatch"}` | No se puede confirmar que el contacto y la oportunidad correspondan, consultando también el historial del vínculo. |
+| `200 {"eligible":false,"error":"identity_conflict"}` | Ya existe otra oportunidad activa para ese contacto. Un vínculo solamente histórico no bloquea. |
+| `200 {"eligible":false,"error":"invalid_seller"}` | El UUID de la vendedora asignada no tiene un mapeo explícito y activo. Ser admin no reemplaza el mapeo. |
+| `200 {"eligible":false,"error":"not_reopenable"}` | El vínculo existe para ese contacto, pero su estado no permite reabrirlo. |
+
+La respuesta no devuelve fichas, datos de la vendedora ni IDs de otras oportunidades. Una consulta sin firma válida, una respuesta inválida o un error de transporte tampoco habilitan la reapertura. Proponemos conservar los códigos HTTP de autenticación, validación y disponibilidad del canal para esos errores, separados del `200` con resultado de elegibilidad.
+
+### S7 — Locked application and blocked-event recovery
+
+El CRM solo guarda si la consulta confirma `eligible: true`. Justo antes de guardar, vuelve a comprobar que la oportunidad sigue cerrada y es del mismo contacto, que la asignación no cambió y que no hay otra oportunidad activa para ese contacto. La reapertura, la siguiente versión y el evento pendiente con sus bytes exactos se guardan juntos. El bot repite sus comprobaciones con bloqueo al aplicar `opportunity.reopened`. Reabrir no toma el chat ni genera o reenvía avisos por sí solo.
+
+## Recuperación de un evento ya guardado
+
+| Rechazo de `opportunity.reopened` | Qué hacemos |
+| --- | --- |
+| `409 identity_conflict` | Bloqueamos ese envío. Solo se puede reintentar si el otro vínculo se liberó legítimamente y una nueva consulta vuelve a dar elegible. No reemplazamos el vínculo. |
+| `422 invalid_seller` | Solo se puede reintentar si el mismo UUID sigue siendo el de la vendedora realmente asignada y su mapeo quedó activo. Una reasignación no permite reescribir el evento. |
+| `422 contact_mismatch`, o un dato original que no se puede corregir legítimamente | Detenemos el envío y conciliamos entre equipos. No hay reintento automático ni se envían las versiones siguientes de esa oportunidad. |
+
+El CRM registra la autorización de recuperación y conserva `event_id`, versión y bytes; solo renueva la firma y el timestamp. El bot conserva por separado el bloqueo original, comprueba el mismo hash y, si el reintento autorizado es elegible, aplica el evento y finaliza el recibo en una sola transacción. Un cuerpo distinto para ese ID sigue dando `409 event_conflict`. Si el rechazo es permanente, el desbloqueo requerirá un contrato de conciliación aparte.
+
+## Tasks
+
+- **T1 — S1–S7 — parent coordination — commit: this plan.** Contract confirmed against the three CRM handoffs.
+- **T6 — S2, S6 — context backstop writer, independent verifier — commit: pending.** Implement and test the strict standalone wire parser for the three proposed events and the read-only command; do not wire or enable the route yet.
+- **T7 — S2, S4, S7 — route after T6 — commit: pending.** Implement the shared lifecycle state, per-opportunity ordering, and final versus blocked receipts with version-safe SQL.
+- **T2 — S2–S5 — route after T7 — commit: pending.** Implement and verify `opportunity.quote_sent`.
+- **T3 — S2–S5, S7 — route after T2 — commit: pending.** Implement and verify `opportunity.closed` and its contact-link effect.
+- **T4 — S2, S4–S7 — route after T3 — commit: pending.** Implement and verify `opportunity.reopened` and the read-only `opportunity.reopen_check` using the same eligibility rules.
+- **T5 — S2–S7 — route after T4 — commit: pending.** Wire and verify the three events and the read-only command behind the agreed CRM dev activation boundary.
+
+## Log
+
+- **L1 — User:** “sigamos mejor entonces con 1.2c y despues subimos todo a git”
+- **L2 — Read-only review:** Prior agreements define quote-ID deduplication and follow-up start, closing versus starting a new request, and reopening the same opportunity. The latest CRM handoff leaves action triggers (including lost), exact envelope under 1.3, cross-event ordering, seller ownership, and closing a CRM-created contact link without a bot lead or handoff unresolved. Contract evidence: `.orca/drops/whatsapp-events-1.2-bot-reply.md`, `.orca/drops/whatsapp-events-1.2b-crm-response.md`, `.orca/drops/whatsapp-events-1.2d-1.3-crm-reply.md`, and `.orca/drops/whatsapp-events-1.3-bot-opportunity-close.md`. No bot implementation is authorized against guessed semantics. T1 waits for the CRM reply; T2–T5 are ordered behind it.
+- **L3 — CRM handoff ready:** `.orca/drops/whatsapp-events-1.2c-bot-contract-questions.md` contains the five open questions and requests synthetic event examples. Drafted locally, not sent. No code, runtime, or Git publication changes.
+- **L4 — User supplied:** `.orca/drops/whatsapp-events-1.2c-crm-response.md`. CRM confirmed transition triggers and stable IDs; it proposed the 1.3 envelope with `data.contact_id`, per-opportunity versions, seller rules, and a single closure event. The three synthetic envelopes were structurally validated. The CRM explicitly says issuance is not yet implemented. T1 reopened for technical reconciliation; T2–T5 remain pending.
+- **L5 — Bot response ready:** `.orca/drops/whatsapp-events-1.2c-bot-response.md` adopts the proposed 1.3 envelope and single closure, subject to confirmation of the version and retry semantics, follow-up and seller authority, and conflicting-link behavior. Prepared locally and not sent; T1 again waits for the CRM reply. No code, runtime, or Git publication changes.
+- **L6 — User supplied:** `.orca/drops/whatsapp-events-1.2c-crm-confirmation.md`. The CRM confirmed the envelope, single closure, version-gap/replay behavior, quote follow-up, and conflict rules. The remaining decision is how the CRM checks reopen eligibility without changing state and how it can recover the same event from a seller or link race. T2–T5 remain pending.
+- **L7 — Reopen check and recovery reply ready:** `.orca/drops/whatsapp-events-1.2c-bot-reopen-precheck.md` proposes a signed read-only command with no receipt or version, a locked recheck on apply, and recoverable versus permanent dispositions recorded apart from terminal receipts. The existing inbox replays stored failures and the current contact pointer cannot prove a historical link, so both concerns need explicit implementation. T1 waits for CRM agreement on that protocol and on holding any permanently invalid event for reconciliation. Drafted locally, not sent; no bot or runtime changes.
+- **L8 — User supplied:** `.orca/drops/whatsapp-events-1.2c-crm-reopen-precheck-reply.md`. Bot accepts the exact read-only body and all four eligibility codes. `not_reopenable` is for a known, correctly attributed opportunity whose state does not permit reopening; inability to prove the contact/opportunity relationship is `contact_mismatch`. T1 complete. T6 starts the sequential implementation on a new local branch based on `main`; T2–T5 keep their IDs.
+- **L9 — Bot acceptance ready:** `.orca/drops/whatsapp-events-1.2c-bot-reopen-acceptance.md` confirms the exact check body and eligibility codes for the CRM. Prepared locally, not sent. T6 is being implemented in isolation; no receiver wiring, deployment, or publication.
