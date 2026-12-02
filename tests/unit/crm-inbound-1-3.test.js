@@ -244,7 +244,7 @@ describe('workflow wiring', () => {
     expect(next('Apply CRM Contact Event', 0)).toEqual(['Build CRM Event Response']);
     expect(next('Is Contact Message Send', 0)).toEqual(['Claim CRM Contact Message Send']);
     expect(next('Is Contact Message Send', 1)).toEqual(['Is Chat Event To Apply']);
-    expect(next('Is Handoff Event', 1)).toEqual(['Build CRM Event Response']);
+    expect(next('Is Handoff Event', 1)).toEqual(['Is Lifecycle Event']);
     expect(next('Claim CRM Contact Message Send', 0)).toEqual(['Should Send CRM Message']);
   });
 

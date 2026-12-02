@@ -95,9 +95,9 @@ One endpoint, `POST <bot n8n>/webhook/crm-events`, takes every CRM → bot event
 |---|---|---|
 | `chat.take` | ClickUp status moved to "in progress" (ownership acquisition) | Built (1.2b) |
 | `chat.release` | ClickUp leaving "in progress" (`normalize-clickup-closure`) | Built (1.2b) |
-| `opportunity.quote_sent`, `opportunity.closed`, `opportunity.reopened` | ClickUp quote statuses | 1.2c, answers `400 invalid_event` today |
 | `handoff.acknowledged`, `handoff.resolved` | ClickUp handoff closure | Built (1.2d), behind `CRM_INBOUND_HANDOFFS_ENABLED` (off: `400 invalid_event`) |
 | `message.send` | — (new: a seller replies from the CRM) | Built, behind `CRM_INBOUND_MESSAGE_SEND_ENABLED` (off: `400 invalid_event`) |
+| `opportunity.quote_sent`, `opportunity.closed`, `opportunity.reopened`, `opportunity.reopen_check` | — (1.2c opportunity lifecycle) | Built (migration 071), behind `CRM_INBOUND_LIFECYCLE_ENABLED` (off: `400 invalid_event`) |
 
 ## Bot sender
 
@@ -154,6 +154,7 @@ running in parallel.
 | `CRM_INBOUND_HMAC_SECRET` | `__PENDIENTE__` | Secret the CRM signs `X-CRM-Signature` with. Must differ from `CRM_EVENTS_HMAC_SECRET` (the receiver answers 503 if they are equal). Never logged |
 | `CRM_INBOUND_HANDOFFS_ENABLED` | `false` | Only `true` accepts `handoff.acknowledged` / `handoff.resolved` and the `conversation_id` identity; otherwise they answer exactly as before (`400 invalid_event`). Needs a valid `CRM_EVENTS_ID_PREFIX` (else those requests answer 503) |
 | `CRM_INBOUND_MESSAGE_SEND_ENABLED` | `false` | Only `true` accepts `message.send`; otherwise it answers `400 invalid_event` (type not built). Needs a valid `CRM_EVENTS_ID_PREFIX` (else `message.send` answers 503) and the `EVOLUTION_API_*` variables the bot already uses |
+| `CRM_INBOUND_LIFECYCLE_ENABLED` | `false` | Only `true` (with the 1.3 switch on) accepts the 1.2c lifecycle events and `opportunity.reopen_check`; otherwise they answer exactly as before (`400 invalid_event`). A concurrency abort answers `503 lifecycle_busy` (retry the same bytes); `422 not_reopenable` is a permanent block |
 
 When it is enabled but a required variable is missing, uses `__PENDIENTE__`, or the
 protocol revision is unsupported, the execution fails with the variable names and

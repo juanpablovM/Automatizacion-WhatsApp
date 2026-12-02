@@ -271,7 +271,9 @@ describeIntegration('CRM opportunity.reopened and reopen_check (migration 069)',
       .toMatchObject({ classification: 'opportunity_version_conflict', http_status: 409 });
   });
 
-  test('not_reopenable: a won or still open opportunity is refused with nothing written', async () => {
+  // 071 (CRM agreement 2026-12-02): not_reopenable is a permanent block, like
+  // contact_mismatch; the version is not consumed and no retry recovers it.
+  test('not_reopenable: a won or still open opportunity is blocked permanently without consuming the version', async () => {
     const seller = await createSeller();
     const won = await createCustomer();
     await close(won, { outcome: 'won' });
@@ -280,10 +282,17 @@ describeIntegration('CRM opportunity.reopened and reopen_check (migration 069)',
       expect(await check(customer, { seller: seller.crmUserId })).toEqual({ eligible: false, error: 'not_reopenable' });
       const id = `crm-reopened-not-${crypto.randomUUID()}`;
       const before = await state(customer.opportunity);
-      expect(await reopen(customer, { id, seller: seller.crmUserId, version: customer === won ? 2 : 1 })).toMatchObject({
-        classification: 'not_reopenable', http_status: 422, response: { error: 'not_reopenable' }, apply_effects: false,
+      const options = { id, seller: seller.crmUserId, version: customer === won ? 2 : 1 };
+      expect(await reopen(customer, options)).toMatchObject({
+        classification: 'blocked_event', http_status: 422, response: { error: 'not_reopenable', event_id: id },
+        apply_effects: false,
       });
-      expect(await state(customer.opportunity)).toEqual(before);
+      expect(await reopen(customer, { ...options, authorized: true })).toMatchObject({
+        classification: 'blocked_event', http_status: 422, response: { error: 'not_reopenable' }, apply_effects: false,
+      });
+      expect(await state(customer.opportunity)).toEqual({
+        ...before, active_blocks: 1, active: 'permanent:not_reopenable',
+      });
       expect(await receipt(id)).toBeUndefined();
     }
   });
