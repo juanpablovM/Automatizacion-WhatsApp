@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { withMigrationSnapshot } from '../helpers/crm-lifecycle-migration-snapshot.mjs';
 
 const enabled = process.env.TEST_PG_INTEGRATION === '1';
 const describeIntegration = enabled ? describe : describe.skip;
@@ -43,7 +44,7 @@ describeIntegration('CRM opportunity lifecycle storage (migration 060)', () => {
   beforeAll(async () => { await admin.connect(); });
   afterAll(async () => { await admin.end(); });
 
-  test('storage objects and indexes exist without any lifecycle processing function', async () => {
+  test('storage objects and indexes exist without any lifecycle processing function', () => withMigrationSnapshot(connection, 60, async (admin) => {
     expect(await objectState(admin)).toEqual({
       cursors: 'crm_opportunity_lifecycle_cursors',
       versions: 'crm_opportunity_lifecycle_versions',
@@ -69,9 +70,9 @@ describeIntegration('CRM opportunity lifecycle storage (migration 060)', () => {
        WHERE pronamespace = 'public'::regnamespace
          AND proname LIKE 'crm_opportunity_lifecycle_%'`,
     )).rows).toEqual([]);
-  });
+  }));
 
-  test('before first use, down/up preserves unrelated legacy inbox receipts', async () => {
+  test('before first use, down/up preserves unrelated legacy inbox receipts', () => withMigrationSnapshot(connection, 60, async (admin) => {
     const legacyId = eventId('legacy');
     await admin.query(
       `INSERT INTO crm_inbound_events (event_id, event_type, body_sha256, http_status, response)
@@ -90,7 +91,7 @@ describeIntegration('CRM opportunity lifecycle storage (migration 060)', () => {
       versions: 'crm_opportunity_lifecycle_versions',
       blocks: 'crm_opportunity_lifecycle_blocks',
     });
-  });
+  }));
 
   test('cursor, ledger, and journal constraints preserve storage authority and history', async () => {
     const opportunity = crypto.randomUUID();
