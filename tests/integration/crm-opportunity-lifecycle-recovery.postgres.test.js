@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { withMigrationSnapshot } from '../helpers/crm-lifecycle-migration-snapshot.mjs';
 
 const enabled = process.env.TEST_PG_INTEGRATION === '1';
 const describeIntegration = enabled ? describe : describe.skip;
@@ -57,7 +58,7 @@ describeIntegration('CRM opportunity lifecycle gap recovery (migration 063)', ()
   beforeAll(async () => { await admin.connect(); });
   afterAll(async () => { await admin.end(); });
 
-  test('only two private gap helpers exist and use T8 classification', async () => {
+  test('only two private gap helpers exist and use T8 classification', () => withMigrationSnapshot(connection, 63, async (admin) => {
     const { rows } = await admin.query(
       `SELECT p.oid::regprocedure::text AS signature, pg_get_functiondef(p.oid) AS source,
               EXISTS (
@@ -78,7 +79,7 @@ describeIntegration('CRM opportunity lifecycle gap recovery (migration 063)', ()
          'crm_opportunity_lifecycle_block_reopened', 'crm_opportunity_lifecycle_recover_reopened'
        )`,
     )).rows).toEqual([]);
-  });
+  }));
 
   test('ready gap read and eligible=false never finalize or mutate', async () => {
     const opportunity = crypto.randomUUID();
