@@ -90,15 +90,17 @@ describeIntegration('CRM opportunity quote_sent state (migration 066)', () => {
   )).rows[0];
   };
 
-  test('private typed interface documents and preserves the 061→lead→authority→contact lock order', async () => {
+  test('private typed interface preserves the 061→authority→lease→conversation ownership→lead lock order (068)', async () => {
     const { rows: [fn] } = await admin.query(
       `SELECT pg_get_functiondef($1::regprocedure) AS source,
               has_function_privilege('public', $1, 'EXECUTE') AS public_execute`, [signature],
     );
     expect(fn.public_execute).toBe(false);
     expect(fn.source.indexOf('crm_opportunity_lifecycle_classify')).toBeLessThan(fn.source.indexOf('FOR NO KEY UPDATE'));
-    expect(fn.source.indexOf('ORDER BY l.id')).toBeLessThan(fn.source.indexOf("'chat-authority:'"));
-    expect(fn.source.indexOf("'chat-authority:'")).toBeLessThan(fn.source.indexOf('ORDER BY ct.id'));
+    expect(fn.source.indexOf("'chat-authority:'")).toBeLessThan(fn.source.indexOf('ORDER BY o.id'));
+    expect(fn.source.indexOf('ORDER BY o.id')).toBeLessThan(fn.source.indexOf('ORDER BY cco.conversation_id'));
+    expect(fn.source.indexOf('ORDER BY cco.conversation_id')).toBeLessThan(fn.source.indexOf('ORDER BY l.id'));
+    expect(fn.source).not.toContain('ORDER BY ct.id');
     expect(fn.source).toContain('crm_opportunity_lifecycle_hold_gap');
     expect(fn.source).toContain('crm_opportunity_lifecycle_finish_gap');
     expect(fn.source).toContain('crm_opportunity_lifecycle_finalize');
