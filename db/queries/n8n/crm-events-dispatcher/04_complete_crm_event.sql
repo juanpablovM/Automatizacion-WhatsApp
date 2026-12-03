@@ -13,6 +13,10 @@
 -- UUID; parked by 422 invalid_seller clears the handoff's routing seller when
 -- it is still the rejected one, so Select Handoff Candidates routes it to the
 -- next seller in the rotation (revision + 1, same handoff_id).
+-- CRM 1.2c T14 (migration 065): before writing the ids on the lead, the claim
+-- verdict takes the opportunity lock; when the opportunity already belongs to
+-- another customer the event is parked as local_identity_conflict (CRM
+-- response kept, lead untouched, no automatic retry) for reconciliation.
 WITH authorized AS MATERIALIZED (
   SELECT e.id
   FROM crm_events e
@@ -21,22 +25,42 @@ WITH authorized AS MATERIALIZED (
     AND e.claim_token = NULLIF($2::text, '')::uuid
   FOR UPDATE
 ),
+claim AS MATERIALIZED (
+  SELECT crm_lead_opportunity_claim_verdict(e.lead_id, NULLIF($8::text, '')::uuid, e.revision) AS verdict
+  FROM authorized a
+  JOIN crm_events e ON e.id = a.id
+  WHERE $3::text = 'delivered'
+    AND e.lead_id IS NOT NULL
+    AND NULLIF($7::text, '') IS NOT NULL
+    AND NULLIF($8::text, '') IS NOT NULL
+),
+outcome AS MATERIALIZED (
+  SELECT CASE
+    WHEN $3::text = 'delivered' AND EXISTS (SELECT 1 FROM claim c WHERE c.verdict = 'identity_conflict')
+      THEN 'local_identity_conflict'
+    ELSE $3::text
+  END AS value
+),
 event_update AS (
   UPDATE crm_events e
-  SET status = CASE $3::text WHEN 'delivered' THEN 'delivered' WHEN 'retry' THEN 'pending' ELSE 'parked' END,
+  SET status = CASE o.value WHEN 'delivered' THEN 'delivered' WHEN 'retry' THEN 'pending' ELSE 'parked' END,
       claim_token = NULL,
       locked_at = NULL,
       last_http_status = NULLIF($4::text, '')::integer,
-      last_error = CASE WHEN $3::text = 'delivered' THEN NULL ELSE COALESCE(NULLIF($5::text, ''), 'unspecified') END,
+      last_error = CASE
+        WHEN o.value = 'delivered' THEN NULL
+        WHEN o.value = 'local_identity_conflict' THEN 'local_identity_conflict'
+        ELSE COALESCE(NULLIF($5::text, ''), 'unspecified')
+      END,
       response = COALESCE(NULLIF($6::text, '')::jsonb, e.response),
       next_attempt_at = CASE
         WHEN $3::text = 'retry'
           THEN NOW() + (GREATEST(COALESCE(NULLIF($9::text, '')::integer, 30), 1) * INTERVAL '1 second')
         ELSE e.next_attempt_at
       END,
-      delivered_at = CASE WHEN $3::text = 'delivered' THEN NOW() ELSE e.delivered_at END,
+      delivered_at = CASE WHEN o.value = 'delivered' THEN NOW() ELSE e.delivered_at END,
       updated_at = NOW()
-  FROM authorized a
+  FROM authorized a, outcome o
   WHERE e.id = a.id
   RETURNING e.id, e.event_id, e.event_type, e.lead_id, e.handoff_id, e.revision, e.status, e.body
 ),
@@ -51,6 +75,7 @@ lead_update AS (
     AND u.revision >= COALESCE(l.crm_revision, 0)
     AND NULLIF($7::text, '') IS NOT NULL
     AND NULLIF($8::text, '') IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM claim c WHERE c.verdict = 'identity_conflict')
   RETURNING l.id
 ),
 handoff_case AS (
