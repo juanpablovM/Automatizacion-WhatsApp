@@ -212,7 +212,7 @@ describe('crm-inbound-events 1.2d wiring', () => {
     expect(targets('Is Conversation Message Send', 1)).toEqual(['Is Handoff Event']);
     expect(targets('Claim CRM Conversation Message Send')).toEqual(['Should Send CRM Message']);
     expect(targets('Is Handoff Event', 0)).toEqual(['Apply CRM Handoff Event']);
-    expect(targets('Is Handoff Event', 1)).toEqual(['Build CRM Event Response']);
+    expect(targets('Is Handoff Event', 1)).toEqual(['Is Lifecycle Event']);
     expect(targets('Apply CRM Handoff Event')).toEqual(['Build CRM Event Response']);
   });
 

@@ -823,6 +823,13 @@ const NODES = [
   },
   {
     "workflow": "n8n/workflows/crm-inbound-events.json",
+    "node": "Apply CRM Lifecycle Event",
+    "fixture": "db/queries/n8n/crm-inbound-events/09_apply_crm_lifecycle_event.sql",
+    "type": "n8n-nodes-base.postgres",
+    "parameter": "query"
+  },
+  {
+    "workflow": "n8n/workflows/crm-inbound-events.json",
     "node": "Build CRM Event Response",
     "fixture": "crm-inbound-events/build-crm-inbound-response.js",
     "runtimes": [

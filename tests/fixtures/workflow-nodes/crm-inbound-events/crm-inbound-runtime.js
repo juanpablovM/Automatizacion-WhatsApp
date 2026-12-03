@@ -68,6 +68,24 @@ const CRM_INBOUND_IDENTITY_KEYS_13 = ['crm_opportunity_id', 'conversation_id', '
 const CRM_INBOUND_CONTACT_LINK_TYPE = 'contact.opportunity_linked';
 const CRM_INBOUND_CONTACT_LINK_DATA_KEYS = ['contact_id', 'crm_opportunity_id', 'crm_seller_id'];
 const CRM_INBOUND_CONTACT_ID_PATTERN = /^wa-([a-z0-9]{1,16})-contact-([1-9][0-9]{0,17})$/;
+// 1.2c (opportunity lifecycle, odd/tasks/crm-1-2c-opportunity-lifecycle.md
+// S2, S4, S6), behind CRM_INBOUND_LIFECYCLE_ENABLED on top of the 1.3 switch:
+//   * opportunity.quote_sent / closed / reopened: the 1.3 envelope with
+//     data {contact_id, crm_opportunity_id, crm_seller_id, opportunity_version}
+//     plus crm_quote_id (quote_sent) or outcome won|lost (closed). Every key
+//     is required; crm_seller_id may be null except in reopened;
+//   * opportunity.reopen_check: a signed read-only query with no event_id,
+//     occurred_at or opportunity_version; it leaves no receipt.
+// All four go to crm_inbound_apply_opportunity_lifecycle() (migration 071).
+const CRM_INBOUND_LIFECYCLE_DATA_KEYS = {
+  'opportunity.quote_sent': ['contact_id', 'crm_opportunity_id', 'crm_seller_id', 'crm_quote_id', 'opportunity_version'],
+  'opportunity.closed': ['contact_id', 'crm_opportunity_id', 'crm_seller_id', 'outcome', 'opportunity_version'],
+  'opportunity.reopened': ['contact_id', 'crm_opportunity_id', 'crm_seller_id', 'opportunity_version'],
+  'opportunity.reopen_check': ['contact_id', 'crm_opportunity_id', 'crm_seller_id'],
+};
+const CRM_INBOUND_REOPEN_CHECK_TYPE = 'opportunity.reopen_check';
+const CRM_INBOUND_REOPEN_CHECK_KEYS = ['schema_version', 'protocol_revision', 'type', 'data'];
+const CRM_INBOUND_LIFECYCLE_OUTCOMES = ['won', 'lost'];
 
 const crmInboundConfigured = (value) => {
   const text = String(value ?? '').trim();
@@ -131,6 +149,16 @@ const readCrmContactsConfig = (env = {}) => {
   const enabled = handoffs.enabled && String(env.CRM_EVENTS_PROTOCOL_REVISION ?? '').trim() === '1.3';
   if (!enabled) return { enabled: false, id_prefix: null, errors: [] };
   return { enabled: true, id_prefix: handoffs.id_prefix, errors: handoffs.errors };
+};
+
+// 1.2c has its own switch, off by default, on top of the 1.3 one (it uses
+// contact_id). While it is off the four types answer exactly what they
+// answered before (400 invalid_event).
+const readCrmLifecycleConfig = (env = {}) => {
+  const contacts = readCrmContactsConfig(env);
+  const enabled = contacts.enabled && String(env.CRM_INBOUND_LIFECYCLE_ENABLED ?? '').trim() === 'true';
+  if (!enabled) return { enabled: false, id_prefix: null, errors: [] };
+  return { enabled: true, id_prefix: contacts.id_prefix, errors: contacts.errors };
 };
 
 const crmInboundRespond = (httpStatus, response) => ({ action: 'respond', http_status: httpStatus, response });
@@ -334,6 +362,14 @@ const verifyCrmInboundRequest = ({ rawBody, headers, env, now, crypto: cryptoMod
   } catch (_error) {
     return crmInboundInvalid(['body: not UTF-8 JSON']);
   }
+  const lifecycleConfig = readCrmLifecycleConfig(env);
+  if (lifecycleConfig.enabled && crmInboundIsObject(parsed) && parsed.protocol_revision === '1.3'
+    && Object.hasOwn(CRM_INBOUND_LIFECYCLE_DATA_KEYS, parsed.type)) {
+    const lifecycleErrors = validateCrmInboundLifecycle(parsed);
+    if (lifecycleErrors.length > 0) return crmInboundInvalid(lifecycleErrors);
+    if (lifecycleConfig.errors.length > 0) return crmInboundRespond(503, { error: 'receiver_unavailable' });
+    return crmInboundLifecycleAction(parsed, rawBody, lifecycleConfig, cryptoModule);
+  }
   const messageSendConfig = readCrmMessageSendConfig(env);
   const handoffsConfig = readCrmHandoffsConfig(env);
   const contactsConfig = readCrmContactsConfig(env);
@@ -442,6 +478,65 @@ function crmInboundContactAction(parsed, bodySha256, contactsConfig, messageSend
   return { ...action, client_message_id: data.client_message_id.toLowerCase(), text: crmInboundMessageText(data.text) };
 }
 
+// The 1.2c envelope (events) or query (reopen_check) and its data. Field
+// names only: values are never echoed back.
+function validateCrmInboundLifecycle(parsed) {
+  const errors = [];
+  const isCheck = parsed.type === CRM_INBOUND_REOPEN_CHECK_TYPE;
+  const envelopeKeys = isCheck ? CRM_INBOUND_REOPEN_CHECK_KEYS : CRM_INBOUND_ENVELOPE_KEYS;
+  for (const key of Object.keys(parsed)) {
+    if (!envelopeKeys.includes(key)) errors.push(`envelope.${key}: unknown`);
+  }
+  for (const key of envelopeKeys) if (!(key in parsed)) errors.push(`envelope.${key}: missing`);
+  if (parsed.schema_version !== 1) errors.push('envelope.schema_version');
+  if (!isCheck) {
+    if (!(typeof parsed.event_id === 'string' && CRM_INBOUND_ID_PATTERN.test(parsed.event_id))) errors.push('envelope.event_id');
+    if (!crmInboundRealInstant(parsed.occurred_at)) errors.push('envelope.occurred_at');
+  }
+  if (!crmInboundIsObject(parsed.data)) return [...errors, 'envelope.data'];
+  const data = parsed.data;
+  const dataKeys = CRM_INBOUND_LIFECYCLE_DATA_KEYS[parsed.type];
+  for (const key of Object.keys(data)) {
+    if (!dataKeys.includes(key)) errors.push(`data.${key}: unknown`);
+  }
+  for (const key of dataKeys) if (!(key in data)) errors.push(`data.${key}: missing`);
+  const uuidValid = (key) => typeof data[key] === 'string' && CRM_INBOUND_UUID_PATTERN.test(data[key]);
+  if (!(typeof data.contact_id === 'string' && CRM_INBOUND_CONTACT_ID_PATTERN.test(data.contact_id))) errors.push('data.contact_id');
+  if (!uuidValid('crm_opportunity_id')) errors.push('data.crm_opportunity_id');
+  const sellerRequired = isCheck || parsed.type === 'opportunity.reopened';
+  if ('crm_seller_id' in data && !(uuidValid('crm_seller_id') || (!sellerRequired && data.crm_seller_id === null))) {
+    errors.push('data.crm_seller_id');
+  }
+  if (parsed.type === 'opportunity.quote_sent' && !uuidValid('crm_quote_id')) errors.push('data.crm_quote_id');
+  if (parsed.type === 'opportunity.closed' && !CRM_INBOUND_LIFECYCLE_OUTCOMES.includes(data.outcome)) errors.push('data.outcome');
+  if (!isCheck && !(Number.isSafeInteger(data.opportunity_version) && data.opportunity_version >= 1)) {
+    errors.push('data.opportunity_version');
+  }
+  return errors;
+}
+
+// A verified 1.2c event or reopen_check: one item for Apply CRM Lifecycle
+// Event. Absent values are '' (the query turns them into NULL); the check has
+// no event_id, body hash, version or occurred_at, so it leaves no receipt.
+function crmInboundLifecycleAction(parsed, rawBody, lifecycleConfig, cryptoModule) {
+  const isCheck = parsed.type === CRM_INBOUND_REOPEN_CHECK_TYPE;
+  const data = parsed.data;
+  return {
+    action: 'apply_lifecycle',
+    event_type: parsed.type,
+    event_id: isCheck ? '' : parsed.event_id,
+    body_sha256: isCheck ? '' : cryptoModule.createHash('sha256').update(rawBody).digest('hex'),
+    id_prefix: lifecycleConfig.id_prefix,
+    contact_ref: data.contact_id,
+    crm_opportunity_id: data.crm_opportunity_id.toLowerCase(),
+    crm_seller_id: typeof data.crm_seller_id === 'string' ? data.crm_seller_id.toLowerCase() : '',
+    crm_quote_id: typeof data.crm_quote_id === 'string' ? data.crm_quote_id.toLowerCase() : '',
+    outcome: typeof data.outcome === 'string' ? data.outcome : '',
+    opportunity_version: isCheck ? '' : String(data.opportunity_version),
+    occurred_at: isCheck ? '' : parsed.occurred_at,
+  };
+}
+
 // One shape for the Respond node, whichever branch produced the item: a
 // validation answer, the database result, or a database failure (the Postgres
 // node continues on error), which answers 503 so the CRM retries the same bytes.
@@ -540,6 +635,7 @@ if (typeof module !== 'undefined' && module.exports) {
     readCrmMessageSendConfig,
     readCrmHandoffsConfig,
     readCrmContactsConfig,
+    readCrmLifecycleConfig,
     validateCrmInboundEnvelope,
     verifyCrmInboundRequest,
     shapeCrmInboundResponse,

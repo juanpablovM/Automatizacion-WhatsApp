@@ -89,15 +89,38 @@ One endpoint, `POST <bot n8n>/webhook/crm-events`, takes every CRM → bot event
 `chat.take` and `chat.release` are built (1.2b), see
 [Inbound webhook](#inbound-webhook-crm--bot), `message.send`, see
 [message.send](#messagesend-crm--customer), and the 1.2d handoff events, see
-[Revision 1.2d](#revision-12d). `opportunity.*` comes later:
+[Revision 1.2d](#revision-12d). The 1.2c opportunity lifecycle uses the same endpoint;
+see [Opportunity lifecycle responses](#opportunity-lifecycle-responses-12c).
 
 | Event | Replaces today | Status |
 |---|---|---|
 | `chat.take` | ClickUp status moved to "in progress" (ownership acquisition) | Built (1.2b) |
 | `chat.release` | ClickUp leaving "in progress" (`normalize-clickup-closure`) | Built (1.2b) |
-| `opportunity.quote_sent`, `opportunity.closed`, `opportunity.reopened` | ClickUp quote statuses | 1.2c, answers `400 invalid_event` today |
 | `handoff.acknowledged`, `handoff.resolved` | ClickUp handoff closure | Built (1.2d), behind `CRM_INBOUND_HANDOFFS_ENABLED` (off: `400 invalid_event`) |
 | `message.send` | — (new: a seller replies from the CRM) | Built, behind `CRM_INBOUND_MESSAGE_SEND_ENABLED` (off: `400 invalid_event`) |
+| `opportunity.quote_sent`, `opportunity.closed`, `opportunity.reopened`, `opportunity.reopen_check` | — (1.2c opportunity lifecycle) | Built (migration 071), behind `CRM_INBOUND_LIFECYCLE_ENABLED` (off: `400 invalid_event`) |
+
+### Opportunity lifecycle responses (1.2c)
+
+A finalized `opportunity.quote_sent`, `opportunity.closed` or `opportunity.reopened`
+event returns HTTP `200` with `result`, `event_id` and the numeric
+`opportunity_version`. Read `result` to tell whether the event applied; HTTP `200`
+alone does not mean its side effects ran.
+
+| Example response body | Meaning |
+|---|---|
+| `{"result":"applied","event_id":"crm-demo-quote-1","opportunity_version":1}` | The bot applied the event and consumed version 1. |
+| `{"result":"ignored_stale","event_id":"crm-demo-quote-2","opportunity_version":2}` | In this example, version 2 repeats an earlier `crm_quote_id`. The bot consumed version 2 without restarting follow-up. |
+
+An exact replay of a finalized event (same `event_id` and request body bytes)
+returns the stored HTTP status and JSON body. There is no separate `duplicate`
+result. When retrying, keep the body unchanged and renew only the transport
+signature and timestamp.
+
+`opportunity.reopen_check` is a read-only command, not an event. Its HTTP `200`
+body is `{"eligible":true}` or, for example,
+`{"eligible":false,"error":"not_reopenable"}`. It does not return `result`,
+`event_id` or `opportunity_version`, create an event receipt, or consume a version.
 
 ## Bot sender
 
@@ -154,6 +177,7 @@ running in parallel.
 | `CRM_INBOUND_HMAC_SECRET` | `__PENDIENTE__` | Secret the CRM signs `X-CRM-Signature` with. Must differ from `CRM_EVENTS_HMAC_SECRET` (the receiver answers 503 if they are equal). Never logged |
 | `CRM_INBOUND_HANDOFFS_ENABLED` | `false` | Only `true` accepts `handoff.acknowledged` / `handoff.resolved` and the `conversation_id` identity; otherwise they answer exactly as before (`400 invalid_event`). Needs a valid `CRM_EVENTS_ID_PREFIX` (else those requests answer 503) |
 | `CRM_INBOUND_MESSAGE_SEND_ENABLED` | `false` | Only `true` accepts `message.send`; otherwise it answers `400 invalid_event` (type not built). Needs a valid `CRM_EVENTS_ID_PREFIX` (else `message.send` answers 503) and the `EVOLUTION_API_*` variables the bot already uses |
+| `CRM_INBOUND_LIFECYCLE_ENABLED` | `false` | Only `true` (with the 1.3 switch on) accepts the 1.2c lifecycle events and `opportunity.reopen_check`; otherwise they answer exactly as before (`400 invalid_event`). A concurrency abort answers `503 lifecycle_busy` (retry the same bytes); `422 not_reopenable` is a permanent block |
 
 When it is enabled but a required variable is missing, uses `__PENDIENTE__`, or the
 protocol revision is unsupported, the execution fails with the variable names and
