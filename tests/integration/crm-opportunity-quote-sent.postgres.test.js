@@ -96,7 +96,7 @@ describeIntegration('CRM opportunity quote_sent state (migration 066)', () => {
               has_function_privilege('public', $1, 'EXECUTE') AS public_execute`, [signature],
     );
     expect(fn.public_execute).toBe(false);
-    expect(fn.source.indexOf('crm_opportunity_lifecycle_classify')).toBeLessThan(fn.source.indexOf('FOR UPDATE'));
+    expect(fn.source.indexOf('crm_opportunity_lifecycle_classify')).toBeLessThan(fn.source.indexOf('FOR NO KEY UPDATE'));
     expect(fn.source.indexOf('ORDER BY l.id')).toBeLessThan(fn.source.indexOf("'chat-authority:'"));
     expect(fn.source.indexOf("'chat-authority:'")).toBeLessThan(fn.source.indexOf('ORDER BY ct.id'));
     expect(fn.source).toContain('crm_opportunity_lifecycle_hold_gap');
